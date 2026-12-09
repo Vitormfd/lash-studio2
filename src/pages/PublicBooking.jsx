@@ -444,6 +444,13 @@ const PublicBookingFlow = ({ professionalId, profile = null, deposit = null }) =
         p_client_phone: clientPhone,
       })
 
+      // Horário tomado no último instante (inclusive o horário de um cliente fixo): recarrega os horários.
+      if (rpc.error && /horario_ocupado/i.test(String(rpc.error.message || rpc.error.details || ''))) {
+        setErrorMsg('Este horário acabou de ser reservado. Por favor, escolha outro horário.')
+        setStep(2)
+        await loadSlots(selectedDate, selectedService)
+        return
+      }
       if (rpc.error) {
         const detail = rpc.error.details || rpc.error.message || 'booking_error'
         throw new Error(String(detail))

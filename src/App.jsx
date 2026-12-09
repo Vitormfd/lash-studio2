@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, Suspense } from 'react'
-import { initSupabase, DB, uid, getClient, writeErrorMessage, clearUserCache } from './lib/supabase'
+import { initSupabase, DB, uid, getClient, writeErrorMessage, clearUserCache, local } from './lib/supabase'
 import { bookingLinkFor } from './lib/extras'
 import { lazyPage } from './lib/lazyPage'
 import { AUTH } from './lib/auth'
@@ -14,7 +14,7 @@ import { trackPixelEvent } from './lib/facebookPixel'
 import { AccessProvider, canUserEdit as canUserEditByLevel, defaultAccessProfile, effectiveAccessLevel, fetchUserAccessProfile, isTrialExpired, trialDaysLeft } from './lib/access'
 import { APP_NAME, DEFAULT_PROFESSIONAL_TYPE } from './lib/domain'
 import { ensureServiceCompatibility } from './lib/serviceCompatibility'
-import { addRecurringInterval, FIXED_CLIENT_FUTURE_OCCURRENCES } from './lib/recurringClients'
+import { FIXED_CLIENT_FUTURE_OCCURRENCES, findFixedReservationConflict, fixedClientSeries, planFixedSeriesTopUp, recurrenceDateAfter } from './lib/recurringClients'
 import { freesSlot } from './lib/appointmentStatus'
 
 import Sidebar from './components/Sidebar'
@@ -924,9 +924,22 @@ const AppMain = ({ session, onLogout }) => {
         if (freesSlot(a)) return false
         return apptIntervalsOverlap(form.date, form.time, dur, a.date, a.time, apptDurationMin(a))
       })
+    // Horário reservado para sempre por um cliente fixo (datas depois dos horários já criados).
+    const fixedSeries = fixedClientSeries({ clients, appointments })
+    const reservedFor = (date) =>
+      findFixedReservationConflict(
+        { date, time: form.time, durationMinutes: dur, clientId: form.clientId, blocked: form.blocked },
+        { series: fixedSeries }
+      )
+    const warnReserved = (r) =>
+      addToast(`Esse horário é fixo de ${r.clientName || 'um cliente'}. Escolha outro horário ou tire o "cliente fixo" do cadastro dele.`, 'error')
 
     if (editAppt) {
       if (overlapsOther(editAppt.id)) { addToast('Conflito com outro horário ou bloqueio.', 'error'); return }
+      const movedSlot = form.date !== editAppt.date || form.time !== editAppt.time
+        || dur !== apptDurationMin(editAppt) || freesSlot(editAppt) || form.clientId !== editAppt.clientId
+      const reserved = movedSlot ? reservedFor(form.date) : null
+      if (reserved) { warnReserved(reserved); return }
       let saved
       try {
         saved = await DB.saveAppointment(userId, { ...form, id: editAppt.id })
@@ -938,6 +951,8 @@ const AppMain = ({ session, onLogout }) => {
       setEditAppt(null); addToast('Agendamento salvo com sucesso!', 'success')
     } else {
       if (overlapsOther(null)) { addToast('Horário conflita com outro agendamento ou bloqueio.', 'error'); return }
+      const reserved = reservedFor(form.date)
+      if (reserved) { warnReserved(reserved); return }
       const isFixedSeries = !!form.fixedClient && !form.blocked
       const recurrenceId = isFixedSeries ? uid() : null
       const newAppt = {
@@ -978,10 +993,10 @@ const AppMain = ({ session, onLogout }) => {
         const skippedDates = []
         let cursorDate = form.date
         for (let i = 0; i < FIXED_CLIENT_FUTURE_OCCURRENCES; i += 1) {
-          cursorDate = addRecurringInterval(cursorDate, form.fixedFrequency)
+          cursorDate = recurrenceDateAfter(form.date, form.fixedFrequency, i + 1)
           const conflict = allAppts.find((a) =>
             !freesSlot(a) && apptIntervalsOverlap(cursorDate, form.time, dur, a.date, a.time, apptDurationMin(a))
-          )
+          ) || reservedFor(cursorDate)
           if (conflict) { skippedDates.push(cursorDate); continue }
           try {
             const savedOcc = await DB.saveAppointment(userId, {
@@ -1042,12 +1057,62 @@ const AppMain = ({ session, onLogout }) => {
     }
   }
 
+  // Cliente fixo: mantém sempre os próximos horários da série criados. Roda ao abrir o app
+  // e ao voltar para ele num novo dia (o PWA pode ficar aberto por dias).
+  const fixedTopUpState = useRef({ day: null, running: false })
+  const fixedTopUpData = useRef({ clients, appointments })
+  fixedTopUpData.current = { clients, appointments }
+  const topUpFixedSeries = useCallback(async () => {
+    const today = toLocalYmd(new Date())
+    const state = fixedTopUpState.current
+    if (state.running || state.day === today) return
+    state.running = true
+    try {
+      const { clients: cs, appointments: as } = fixedTopUpData.current
+      const skipIds = new Set(local.get(`skippedRecurrence_${userId}`) || [])
+      const planned = planFixedSeriesTopUp({ clients: cs, appointments: as, today })
+        .filter((a) => !skipIds.has(a.id))
+      const created = []
+      for (const appt of planned) {
+        try {
+          created.push(await DB.saveAppointment(userId, { ...appt, _new: true }))
+        } catch {
+          // Já criado por outro aparelho (mesmo id) ou falha de rede: tenta de novo na próxima abertura.
+        }
+      }
+      if (created.length > 0) {
+        setAppointments((list) => {
+          const ids = new Set(list.map((x) => x.id))
+          return [...list, ...created.filter((x) => !ids.has(x.id))]
+        })
+      }
+      state.day = today
+    } finally {
+      state.running = false
+    }
+  }, [userId])
+
+  useEffect(() => {
+    if (loading || loadError || !canUserEdit) return undefined
+    topUpFixedSeries()
+    const onVisible = () => { if (document.visibilityState === 'visible') topUpFixedSeries() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [loading, loadError, canUserEdit, topUpFixedSeries])
+
   const deleteAppt = async (id) => {
     if (guardRestrictedWrite('Tenha acesso completo ao sistema.')) return false
+    const removed = appointments.find((x) => x.id === id)
     try {
       await DB.deleteAppointment(userId, id)
     } catch (error) {
       return reportWriteError(error)
+    }
+    if (removed?.recurrenceId) {
+      // Apagou um horário da série do cliente fixo: não recriar essa data na renovação automática.
+      const key = `skippedRecurrence_${userId}`
+      const skipped = local.get(key) || []
+      local.set(key, [...skipped.filter((x) => x !== id), id].slice(-500))
     }
     setAppointments((a) => a.filter((x) => x.id !== id))
     addToast('Removido.', 'success')

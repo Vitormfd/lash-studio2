@@ -49,6 +49,8 @@ const writeFailed = (error) => {
   let message = 'Não foi possível salvar no servidor. Nada foi alterado; tente de novo.'
   if (offline || /failed to fetch|networkerror|load failed|network request failed/i.test(raw)) {
     message = 'Sem conexão com a internet: nada foi salvo. Tente de novo quando a conexão voltar.'
+  } else if (/horario_ocupado/i.test(raw) && /cliente fixo/i.test(raw)) {
+    message = 'Esse horário é fixo de um cliente. Escolha outro horário ou tire o "cliente fixo" do cadastro dele.'
   } else if (/horario_ocupado/i.test(raw)) {
     message = 'Esse horário acabou de ser ocupado (pode ter sido um agendamento online). A agenda foi atualizada: escolha outro horário.'
   } else if (/full plan required|access denied/i.test(raw)) {
