@@ -6,6 +6,7 @@ import { getHolidaysOnDate, formatHolidaySummary } from '../lib/holidays'
 import { applyTheme } from '../lib/theme'
 import BookingCalendar from '../components/BookingCalendar'
 import Icon from '../components/Icon'
+import MyAppointments from '../components/MyAppointments'
 import { buildBookingConfirmText, toWhatsappDigits } from '../lib/whatsappReminder'
 import { maskPhoneBr, normalizePhoneDigits } from '../lib/phone'
 import { depositAmountFor } from '../lib/extras'
@@ -195,6 +196,7 @@ const PublicBookingFlow = ({ professionalId, profile = null, deposit = null }) =
   const [clientPhone, setClientPhone] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [success, setSuccess] = useState(null)
+  const [showMine, setShowMine] = useState(false)
   const professionalName = profile?.business_name || 'Profissional Easy Studio'
   const depositCfg = deposit ? { enabled: true, type: deposit.type, value: Number(deposit.value) || 0 } : null
   const depositFor = (price) => (depositCfg ? depositAmountFor(depositCfg, price) : 0)
@@ -601,6 +603,23 @@ const PublicBookingFlow = ({ professionalId, profile = null, deposit = null }) =
     )
   }
 
+  if (showMine) {
+    return (
+      <div style={{ minHeight: '100vh', background: 'var(--off-white)', padding: '20px 14px' }}>
+        <div style={{ maxWidth: 760, margin: '0 auto', background: 'var(--surface)', border: '1px solid var(--rose-light)', borderRadius: 16, padding: 16 }}>
+          {profile?.business_name && <ProfileHeader profile={profile} />}
+          <h1 className="serif" style={{ fontSize: 28, fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>Meus horários</h1>
+          <MyAppointments
+            professionalId={professionalId}
+            initialName={clientName}
+            initialPhone={clientPhone}
+            onBack={() => setShowMine(false)}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div style={{ minHeight: '100vh', background: 'var(--off-white)', padding: '20px 14px' }}>
       <div style={{ maxWidth: 760, margin: '0 auto', background: 'var(--surface)', border: '1px solid var(--rose-light)', borderRadius: 16, padding: 16 }}>
@@ -610,6 +629,32 @@ const PublicBookingFlow = ({ professionalId, profile = null, deposit = null }) =
           <p style={{ fontSize: 13, color: 'var(--text-light)', marginBottom: 14 }}>
             Escolha o serviço, o horário e confirme em três etapas.
           </p>
+        )}
+        {!success && (
+          <button
+            type="button"
+            onClick={() => setShowMine(true)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              width: '100%',
+              minHeight: 48,
+              marginBottom: 16,
+              padding: '10px 14px',
+              border: '1px solid var(--rose-light)',
+              background: 'var(--nude-light)',
+              borderRadius: 12,
+              color: 'var(--rose-dark)',
+              fontSize: 14,
+              fontWeight: 600,
+              fontFamily: 'inherit',
+              textAlign: 'left',
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name="calendar" size={18} /> Já agendou? Ver dia e hora marcados
+          </button>
         )}
 
         {errorMsg && (
@@ -665,6 +710,10 @@ const PublicBookingFlow = ({ professionalId, profile = null, deposit = null }) =
                 </a>
               </div>
             )}
+
+            <p style={{ fontSize: 12, color: 'var(--text-light)', lineHeight: 1.55, margin: 0 }}>
+              Esqueceu o dia ou a hora? É só abrir este mesmo link e tocar em “Já agendou?”.
+            </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
               <Btn variant={whatsappConfirmUrl ? 'ghost' : undefined} onClick={resetFlow}>
